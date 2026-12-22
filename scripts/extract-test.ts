@@ -2,60 +2,42 @@ import { config } from "dotenv";
 config({ path: ".env.local"});
 
 import fs from "node:fs";
-import OpenAI from "openai";
-import Anthropic from "@anthropic-ai/sdk";
+import path from "node:path";
+import { transcribe, AUDIO_EXTENSIONS, MAX_AUDIO_BYTES } from "../lib/ai";
 
-const AUDIO_PATH = process.argv[2] ?? "scripts/samples/test-note.m4a";
+const audioPath = process.argv[2] ?? "scripts/samples/test-note.m4a";
 
-function requireEnv(name: string) {
-    if (!process.env[name]) {
-        throw new Error(`${name} is missing from .env.local`);
+function checkAudioFile(filePath: string){
+    if (!process.env.OPENAI_API_KEY){
+        throw new Error("OPENAI_API_KEY is missing from .env.local");
+    }
+    if (!fs.existsSync(filePath)) {
+        throw new Error(`Audio file not found: ${filePath}`);
+    }
+    const ext = path.extname(filePath).slice(1).toLowerCase();
+    if (!AUDIO_EXTENSIONS.includes(ext)) {
+        throw new Error(`Unsupported format .${ext}. Use one of: ${AUDIO_EXTENSIONS.join(", ")}`);
+    }
+    const { size } = fs.statSync(filePath);
+    if (size > MAX_AUDIO_BYTES) {
+        throw new Error(`File is ${(size / 1024 /1024).toFixed(1)} MB; the limit is 25 MB`);
     }
 }
 
-async function transcribe(path: string): Promise<string> {
-    const openai = new OpenAI(); // reads OPENAI_API_KEY
-    const result = await openai.audio.transcriptions.create({
-        file: fs.createReadStream(path),
-        model: "gpt-transcribe",
-    });
-    return result.text;
-}
+async function main(){
+    checkAudioFile(audioPath);
 
-async function summarize(transcript: string): Promise<string> {
-    const anthropic = new Anthropic(); // reads ANTHROPIC_API_KEY
-    const message = await anthropic.messages.create({
-        model: "claude-sonnet-5-5",
-        max_tokens: 200,
-        messages: [
-            {
-                role: "user",
-                content: `Summarize this voice note in one sentence:\n\n${transcript}`,
-            },
-        ],
-    });
-    const block = message.content[0];
-    return block.type === "text" ? block.text : "";
-}
+    console.log("Transcribing", audioPath, "...\n");
+    const start = Date.now();
+    const transcript = await transcribe(fs.createReadStream(audioPath));
+    const seconds = ((Date.now() - start)/ 1000).toFixed(1);
 
-async function main() {
-    requireEnv("OPENAI_API_KEY");
-    requireEnv("ANTHROPIC_API_KEY");
+    // save next to the audio: test-note.m4a -> test-note.txt
+    const outPath = audioPath.replace(/\.[^.]+$/, ".txt");
+    fs.writeFileSync(outPath, transcript + "\n");
 
-    if (!fs.existsSync(AUDIO_PATH)) {
-        throw new Error(`Audio file not found: ${AUDIO_PATH}`);
-    }
-
-    console.log("1. Transcribing", AUDIO_PATH, "...");
-    const transcript = await transcribe(AUDIO_PATH);
-    console.log("   Transcript:", transcript);
-
-    console.log("2. Sending transcript to Claude...");
-    const summary = await summarize(transcript);
-    console.log("   Summary:", summary);
-
-    console.log("\nBoth. APIs are working.")
-
+    console.log(transcript);
+    console.log(`\nTook ${seconds}s · ${transcript.split(/\s+/).length} words · saved to ${outPath}`);
 }
 
 main().catch((err) => {
